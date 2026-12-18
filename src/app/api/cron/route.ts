@@ -10,6 +10,24 @@ export const runtime = 'edge';
 
 export async function GET(request: NextRequest) {
   console.log(request.url);
+
+  // 鉴权：/api/cron 不在 middleware 的认证范围内，需要在路由内自行校验
+  // 配置了 CRON_SECRET 时，要求 Authorization: Bearer <secret> 或 ?token=<secret>
+  const cronSecret = process.env.CRON_SECRET;
+  if (cronSecret) {
+    const authHeader = request.headers.get('authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+    const queryToken = request.nextUrl.searchParams.get('token') || '';
+    if (bearerToken !== cronSecret && queryToken !== cronSecret) {
+      return NextResponse.json(
+        { success: false, message: 'Unauthorized' },
+        { status: 401 }
+      );
+    }
+  }
+
   try {
     console.log('Cron job triggered:', new Date().toISOString());
 

@@ -70,6 +70,20 @@ export class RedisStorage implements IStorage {
     this.client = getRedisClient();
   }
 
+  // 用 SCAN 游标遍历替代 KEYS，避免大 key 空间下阻塞 Redis 主线程
+  private async scanKeys(pattern: string): Promise<string[]> {
+    return withRetry(async () => {
+      const keys: string[] = [];
+      for await (const key of this.client.scanIterator({
+        MATCH: pattern,
+        COUNT: 200,
+      })) {
+        keys.push(ensureString(key));
+      }
+      return keys;
+    });
+  }
+
   // ---------- 播放记录 ----------
   private prKey(user: string, key: string) {
     return `u:${user}:pr:${key}`; // u:username:pr:source+id
@@ -99,7 +113,7 @@ export class RedisStorage implements IStorage {
     userName: string
   ): Promise<Record<string, PlayRecord>> {
     const pattern = `u:${userName}:pr:*`;
-    const keys: string[] = await withRetry(() => this.client.keys(pattern));
+    const keys: string[] = await this.scanKeys(pattern);
     if (keys.length === 0) return {};
     const values = await withRetry(() => this.client.mGet(keys));
     const result: Record<string, PlayRecord> = {};
@@ -143,7 +157,7 @@ export class RedisStorage implements IStorage {
 
   async getAllFavorites(userName: string): Promise<Record<string, Favorite>> {
     const pattern = `u:${userName}:fav:*`;
-    const keys: string[] = await withRetry(() => this.client.keys(pattern));
+    const keys: string[] = await this.scanKeys(pattern);
     if (keys.length === 0) return {};
     const values = await withRetry(() => this.client.mGet(keys));
     const result: Record<string, Favorite> = {};
@@ -208,27 +222,21 @@ export class RedisStorage implements IStorage {
 
     // 删除播放记录
     const playRecordPattern = `u:${userName}:pr:*`;
-    const playRecordKeys = await withRetry(() =>
-      this.client.keys(playRecordPattern)
-    );
+    const playRecordKeys = await this.scanKeys(playRecordPattern);
     if (playRecordKeys.length > 0) {
       await withRetry(() => this.client.del(playRecordKeys));
     }
 
     // 删除收藏夹
     const favoritePattern = `u:${userName}:fav:*`;
-    const favoriteKeys = await withRetry(() =>
-      this.client.keys(favoritePattern)
-    );
+    const favoriteKeys = await this.scanKeys(favoritePattern);
     if (favoriteKeys.length > 0) {
       await withRetry(() => this.client.del(favoriteKeys));
     }
 
     // 删除跳过片头片尾配置
     const skipConfigPattern = `u:${userName}:skip:*`;
-    const skipConfigKeys = await withRetry(() =>
-      this.client.keys(skipConfigPattern)
-    );
+    const skipConfigKeys = await this.scanKeys(skipConfigPattern);
     if (skipConfigKeys.length > 0) {
       await withRetry(() => this.client.del(skipConfigKeys));
     }
@@ -268,7 +276,7 @@ export class RedisStorage implements IStorage {
 
   // ---------- 获取全部用户 ----------
   async getAllUsers(): Promise<string[]> {
-    const keys = await withRetry(() => this.client.keys('u:*:pwd'));
+    const keys = await this.scanKeys('u:*:pwd');
     return keys
       .map((k) => {
         const match = k.match(/^u:(.+?):pwd$/);
@@ -337,7 +345,7 @@ export class RedisStorage implements IStorage {
     userName: string
   ): Promise<{ [key: string]: SkipConfig }> {
     const pattern = `u:${userName}:skip:*`;
-    const keys = await withRetry(() => this.client.keys(pattern));
+    const keys = await this.scanKeys(pattern);
 
     if (keys.length === 0) {
       return {};

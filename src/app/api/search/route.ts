@@ -26,7 +26,10 @@ export async function GET(request: Request) {
 
   const config = await getConfig();
   const apiSites = config.SourceConfig.filter((site) => !site.disabled);
-  const searchPromises = apiSites.map((site) => searchFromApi(site, query));
+  const maxSearchPages = config.SiteConfig.SearchDownstreamMaxPage;
+  const searchPromises = apiSites.map((site) =>
+    searchFromApi(site, query, maxSearchPages)
+  );
 
   try {
     const results = await Promise.all(searchPromises);

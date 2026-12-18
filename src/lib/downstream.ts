@@ -17,7 +17,8 @@ interface ApiSearchItem {
 
 export async function searchFromApi(
   apiSite: ApiSite,
-  query: string
+  query: string,
+  maxSearchPages?: number
 ): Promise<SearchResult[]> {
   try {
     const apiBaseUrl = apiSite.api;
@@ -25,22 +26,26 @@ export async function searchFromApi(
       apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
     const apiName = apiSite.name;
 
-    // 添加超时处理
+    // 添加超时处理（超时需要覆盖响应体读取，否则下游只返回响应头时请求会悬挂）
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await fetch(apiUrl, {
-      headers: API_CONFIG.search.headers,
-      signal: controller.signal,
-    });
+    let data: any;
+    try {
+      const response = await fetch(apiUrl, {
+        headers: API_CONFIG.search.headers,
+        signal: controller.signal,
+      });
 
-    clearTimeout(timeoutId);
+      if (!response.ok) {
+        return [];
+      }
 
-    if (!response.ok) {
-      return [];
+      data = await response.json();
+    } finally {
+      clearTimeout(timeoutId);
     }
 
-    const data = await response.json();
     if (
       !data ||
       !data.list ||
@@ -90,8 +95,9 @@ export async function searchFromApi(
       };
     });
 
-    const config = await getConfig();
-    const MAX_SEARCH_PAGES: number = config.SiteConfig.SearchDownstreamMaxPage;
+    // 调用方可直接传入配置，避免每个源都重复读取一次管理员配置（N 次 DB 查询）
+    const MAX_SEARCH_PAGES: number =
+      maxSearchPages ?? (await getConfig()).SiteConfig.SearchDownstreamMaxPage;
 
     // 获取总页数
     const pageCount = data.pagecount || 1;
@@ -117,51 +123,53 @@ export async function searchFromApi(
               8000
             );
 
-            const pageResponse = await fetch(pageUrl, {
-              headers: API_CONFIG.search.headers,
-              signal: pageController.signal,
-            });
-
-            clearTimeout(pageTimeoutId);
-
-            if (!pageResponse.ok) return [];
-
-            const pageData = await pageResponse.json();
-
-            if (!pageData || !pageData.list || !Array.isArray(pageData.list))
-              return [];
-
-            return pageData.list.map((item: ApiSearchItem) => {
-              let episodes: string[] = [];
-
-              // 使用正则表达式从 vod_play_url 提取 m3u8 链接
-              if (item.vod_play_url) {
-                const m3u8Regex = /\$(https?:\/\/[^"'\s]+?\.m3u8)/g;
-                episodes = item.vod_play_url.match(m3u8Regex) || [];
-              }
-
-              episodes = Array.from(new Set(episodes)).map((link: string) => {
-                link = link.substring(1); // 去掉开头的 $
-                const parenIndex = link.indexOf('(');
-                return parenIndex > 0 ? link.substring(0, parenIndex) : link;
+            try {
+              const pageResponse = await fetch(pageUrl, {
+                headers: API_CONFIG.search.headers,
+                signal: pageController.signal,
               });
 
-              return {
-                id: item.vod_id.toString(),
-                title: item.vod_name.trim().replace(/\s+/g, ' '),
-                poster: item.vod_pic,
-                episodes,
-                source: apiSite.key,
-                source_name: apiName,
-                class: item.vod_class,
-                year: item.vod_year
-                  ? item.vod_year.match(/\d{4}/)?.[0] || ''
-                  : 'unknown',
-                desc: cleanHtmlTags(item.vod_content || ''),
-                type_name: item.type_name,
-                douban_id: item.vod_douban_id,
-              };
-            });
+              if (!pageResponse.ok) return [];
+
+              const pageData = await pageResponse.json();
+
+              if (!pageData || !pageData.list || !Array.isArray(pageData.list))
+                return [];
+
+              return pageData.list.map((item: ApiSearchItem) => {
+                let episodes: string[] = [];
+
+                // 使用正则表达式从 vod_play_url 提取 m3u8 链接
+                if (item.vod_play_url) {
+                  const m3u8Regex = /\$(https?:\/\/[^"'\s]+?\.m3u8)/g;
+                  episodes = item.vod_play_url.match(m3u8Regex) || [];
+                }
+
+                episodes = Array.from(new Set(episodes)).map((link: string) => {
+                  link = link.substring(1); // 去掉开头的 $
+                  const parenIndex = link.indexOf('(');
+                  return parenIndex > 0 ? link.substring(0, parenIndex) : link;
+                });
+
+                return {
+                  id: item.vod_id.toString(),
+                  title: item.vod_name.trim().replace(/\s+/g, ' '),
+                  poster: item.vod_pic,
+                  episodes,
+                  source: apiSite.key,
+                  source_name: apiName,
+                  class: item.vod_class,
+                  year: item.vod_year
+                    ? item.vod_year.match(/\d{4}/)?.[0] || ''
+                    : 'unknown',
+                  desc: cleanHtmlTags(item.vod_content || ''),
+                  type_name: item.type_name,
+                  douban_id: item.vod_douban_id,
+                };
+              });
+            } finally {
+              clearTimeout(pageTimeoutId);
+            }
           } catch (error) {
             return [];
           }
@@ -203,18 +211,21 @@ export async function getDetailFromApi(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-  const response = await fetch(detailUrl, {
-    headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
-  });
+  let data: any;
+  try {
+    const response = await fetch(detailUrl, {
+      headers: API_CONFIG.detail.headers,
+      signal: controller.signal,
+    });
 
-  clearTimeout(timeoutId);
+    if (!response.ok) {
+      throw new Error(`详情请求失败: ${response.status}`);
+    }
 
-  if (!response.ok) {
-    throw new Error(`详情请求失败: ${response.status}`);
+    data = await response.json();
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  const data = await response.json();
 
   if (
     !data ||
@@ -278,18 +289,22 @@ async function handleSpecialSourceDetail(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-  const response = await fetch(detailUrl, {
-    headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
-  });
+  let html: string;
+  try {
+    const response = await fetch(detailUrl, {
+      headers: API_CONFIG.detail.headers,
+      signal: controller.signal,
+    });
 
-  clearTimeout(timeoutId);
+    if (!response.ok) {
+      throw new Error(`详情页请求失败: ${response.status}`);
+    }
 
-  if (!response.ok) {
-    throw new Error(`详情页请求失败: ${response.status}`);
+    html = await response.text();
+  } finally {
+    clearTimeout(timeoutId);
   }
 
-  const html = await response.text();
   let matches: string[] = [];
 
   if (apiSite.key === 'ffzy') {
