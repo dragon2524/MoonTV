@@ -125,6 +125,11 @@ function shouldSkipAuth(pathname: string): boolean {
     '/icons/',
     '/logo.png',
     '/screenshot.png',
+    // PWA 相关静态资源：Service Worker 脚本若被重定向会导致注册失败
+    '/sw.js',
+    '/workbox-',
+    '/screenshot',
+    '/apple-touch-icon',
   ];
 
   return skipPaths.some((path) => pathname.startsWith(path));

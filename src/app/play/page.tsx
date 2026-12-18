@@ -1187,7 +1187,6 @@ function PlayPageClient() {
       setError('视频地址无效');
       return;
     }
-    console.log(videoUrl);
 
     // 检测是否为WebKit浏览器
     const isWebkit =
@@ -1576,6 +1575,18 @@ function PlayPageClient() {
     return () => {
       if (saveIntervalRef.current) {
         clearInterval(saveIntervalRef.current);
+      }
+      // 销毁播放器与 HLS 实例，避免挂载/卸载切换时残留后台请求
+      if (artPlayerRef.current) {
+        try {
+          if (artPlayerRef.current.video?.hls) {
+            artPlayerRef.current.video.hls.destroy();
+          }
+          artPlayerRef.current.destroy();
+        } catch (err) {
+          console.error('销毁播放器失败:', err);
+        }
+        artPlayerRef.current = null;
       }
     };
   }, []);
