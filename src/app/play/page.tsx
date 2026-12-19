@@ -2,11 +2,9 @@
 
 'use client';
 
-import Artplayer from 'artplayer';
-import Hls from 'hls.js';
 import { Heart } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   deleteFavorite,
@@ -194,9 +192,37 @@ function PlayPageClient() {
   const artPlayerRef = useRef<any>(null);
   const artRef = useRef<HTMLDivElement | null>(null);
 
+  // Artplayer / hls.js 延迟加载：首屏只渲染骨架，播放器依赖在组件挂载后再拉取
+  const [playerLibs, setPlayerLibs] = useState<{
+    Artplayer: any;
+    Hls: any;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([import('artplayer'), import('hls.js')])
+      .then(([artplayerModule, hlsModule]) => {
+        if (cancelled) return;
+        setPlayerLibs({
+          Artplayer: artplayerModule.default,
+          Hls: hlsModule.default,
+        });
+      })
+      .catch((err) => {
+        console.error('加载播放器依赖失败:', err);
+        setError('播放器资源加载失败，请刷新重试');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // -----------------------------------------------------------------------------
   // 工具函数（Utils）
   // -----------------------------------------------------------------------------
+
+  // 优选时最多测速的源数量，避免进入页面就对全部源发起测速请求
+  const PREFER_TEST_LIMIT = 3;
 
   // 播放源优选函数
   const preferBestSource = async (
@@ -204,15 +230,18 @@ function PlayPageClient() {
   ): Promise<SearchResult> => {
     if (sources.length === 1) return sources[0];
 
-    // 将播放源均分为两批，并发测速各批，避免一次性过多请求
-    const batchSize = Math.ceil(sources.length / 2);
+    // 只对前 N 个候选源测速，其余源仍然保留在「换源」列表中
+    const candidates = sources.slice(0, PREFER_TEST_LIMIT);
+
+    // 将候选源均分为两批，并发测速各批，避免一次性过多请求
+    const batchSize = Math.ceil(candidates.length / 2);
     const allResults: Array<{
       source: SearchResult;
       testResult: { quality: string; loadSpeed: string; pingTime: number };
     } | null> = [];
 
-    for (let start = 0; start < sources.length; start += batchSize) {
-      const batchSources = sources.slice(start, start + batchSize);
+    for (let start = 0; start < candidates.length; start += batchSize) {
+      const batchSources = candidates.slice(start, start + batchSize);
       const batchResults = await Promise.all(
         batchSources.map(async (source) => {
           try {
@@ -252,7 +281,7 @@ function PlayPageClient() {
       }
     >();
     allResults.forEach((result, index) => {
-      const source = sources[index];
+      const source = candidates[index];
       const sourceKey = `${source.source}-${source.id}`;
 
       if (result) {
@@ -271,7 +300,7 @@ function PlayPageClient() {
 
     if (successfulResults.length === 0) {
       console.warn('所有播放源测速都失败，使用第一个播放源');
-      return sources[0];
+      return candidates[0];
     }
 
     // 找出所有有效速度的最大值，用于线性映射
@@ -558,35 +587,41 @@ function PlayPageClient() {
     }
   };
 
-  class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
-    constructor(config: any) {
-      super(config);
-      const load = this.load.bind(this);
-      this.load = function (context: any, config: any, callbacks: any) {
-        // 拦截manifest和level请求
-        if (
-          (context as any).type === 'manifest' ||
-          (context as any).type === 'level'
-        ) {
-          const onSuccess = callbacks.onSuccess;
-          callbacks.onSuccess = function (
-            response: any,
-            stats: any,
-            context: any
+  // 依赖延迟加载，loader 类必须在 hls.js 就绪后再创建
+  const CustomHlsJsLoader = useMemo(() => {
+    const Hls = playerLibs?.Hls;
+    if (!Hls) return null;
+
+    return class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
+      constructor(config: any) {
+        super(config);
+        const load = this.load.bind(this);
+        this.load = function (context: any, config: any, callbacks: any) {
+          // 拦截manifest和level请求
+          if (
+            (context as any).type === 'manifest' ||
+            (context as any).type === 'level'
           ) {
-            // 如果是m3u8文件，处理内容以移除广告分段
-            if (response.data && typeof response.data === 'string') {
-              // 过滤掉广告段 - 实现更精确的广告过滤逻辑
-              response.data = filterAdsFromM3U8(response.data);
-            }
-            return onSuccess(response, stats, context, null);
-          };
-        }
-        // 执行原始load方法
-        load(context, config, callbacks);
-      };
-    }
-  }
+            const onSuccess = callbacks.onSuccess;
+            callbacks.onSuccess = function (
+              response: any,
+              stats: any,
+              context: any
+            ) {
+              // 如果是m3u8文件，处理内容以移除广告分段
+              if (response.data && typeof response.data === 'string') {
+                // 过滤掉广告段 - 实现更精确的广告过滤逻辑
+                response.data = filterAdsFromM3U8(response.data);
+              }
+              return onSuccess(response, stats, context, null);
+            };
+          }
+          // 执行原始load方法
+          load(context, config, callbacks);
+        };
+      }
+    };
+  }, [playerLibs]);
 
   // 当集数索引变化时自动更新视频地址
   useEffect(() => {
@@ -616,7 +651,10 @@ function PlayPageClient() {
         setSourceSearchLoading(false);
       }
     };
-    const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {
+    const fetchSourcesData = async (
+      query: string,
+      options: { silent?: boolean } = {}
+    ): Promise<SearchResult[]> => {
       // 根据搜索词获取全部源信息
       try {
         const response = await fetch(
@@ -640,15 +678,50 @@ function PlayPageClient() {
                 (searchType === 'movie' && result.episodes.length === 1)
               : true)
         );
-        setAvailableSources(results);
+        if (!options.silent) {
+          setAvailableSources(results);
+        }
         return results;
       } catch (err) {
-        setSourceSearchError(err instanceof Error ? err.message : '搜索失败');
-        setAvailableSources([]);
+        if (!options.silent) {
+          setSourceSearchError(err instanceof Error ? err.message : '搜索失败');
+          setAvailableSources([]);
+        }
         return [];
       } finally {
         setSourceSearchLoading(false);
       }
+    };
+
+    // 统一应用详情结果并收尾（延迟时长用于兼容原有“准备就绪”提示）
+    const applyDetail = (detailData: SearchResult, delay = 1000) => {
+      setNeedPrefer(false);
+      setCurrentSource(detailData.source);
+      setCurrentId(detailData.id);
+      setVideoYear(detailData.year);
+      setVideoTitle(detailData.title || videoTitleRef.current);
+      setVideoCover(detailData.poster);
+      setDetail(detailData);
+      if (currentEpisodeIndex >= detailData.episodes.length) {
+        setCurrentEpisodeIndex(0);
+      }
+
+      // 规范URL参数
+      const newUrl = new URL(window.location.href);
+      newUrl.searchParams.set('source', detailData.source);
+      newUrl.searchParams.set('id', detailData.id);
+      newUrl.searchParams.set('year', detailData.year);
+      newUrl.searchParams.set('title', detailData.title);
+      newUrl.searchParams.delete('prefer');
+      window.history.replaceState({}, '', newUrl.toString());
+
+      setLoadingStage('ready');
+      setLoadingMessage('✨ 准备就绪，即将开始播放...');
+
+      // 短暂延迟让用户看到完成状态
+      setTimeout(() => {
+        setLoading(false);
+      }, delay);
     };
 
     const initAll = async () => {
@@ -664,6 +737,34 @@ function PlayPageClient() {
           ? '🎬 正在获取视频详情...'
           : '🔍 正在搜索播放源...'
       );
+
+      // URL 已带 source + id 且无需优选：直接取详情播放，不再为播放入口跑全站搜索
+      if (currentSource && currentId && !needPreferRef.current) {
+        const directList = await fetchSourceDetail(currentSource, currentId);
+        if (directList.length === 0) {
+          setError('未找到匹配结果');
+          setLoading(false);
+          return;
+        }
+        // 立即开始播放，后台再补全换源列表
+        applyDetail(directList[0], 0);
+        fetchSourcesData(searchTitle || videoTitle, { silent: true }).then(
+          (list) => {
+            if (!list.length) return;
+            setAvailableSources((prev) => {
+              const merged = new Map(
+                prev.map((item) => [`${item.source}-${item.id}`, item])
+              );
+              list.forEach((item) => {
+                const key = `${item.source}-${item.id}`;
+                if (!merged.has(key)) merged.set(key, item);
+              });
+              return Array.from(merged.values());
+            });
+          }
+        );
+        return;
+      }
 
       let sourcesInfo = await fetchSourcesData(searchTitle || videoTitle);
       if (
@@ -707,35 +808,7 @@ function PlayPageClient() {
         detailData = await preferBestSource(sourcesInfo);
       }
 
-      console.log(detailData.source, detailData.id);
-
-      setNeedPrefer(false);
-      setCurrentSource(detailData.source);
-      setCurrentId(detailData.id);
-      setVideoYear(detailData.year);
-      setVideoTitle(detailData.title || videoTitleRef.current);
-      setVideoCover(detailData.poster);
-      setDetail(detailData);
-      if (currentEpisodeIndex >= detailData.episodes.length) {
-        setCurrentEpisodeIndex(0);
-      }
-
-      // 规范URL参数
-      const newUrl = new URL(window.location.href);
-      newUrl.searchParams.set('source', detailData.source);
-      newUrl.searchParams.set('id', detailData.id);
-      newUrl.searchParams.set('year', detailData.year);
-      newUrl.searchParams.set('title', detailData.title);
-      newUrl.searchParams.delete('prefer');
-      window.history.replaceState({}, '', newUrl.toString());
-
-      setLoadingStage('ready');
-      setLoadingMessage('✨ 准备就绪，即将开始播放...');
-
-      // 短暂延迟让用户看到完成状态
-      setTimeout(() => {
-        setLoading(false);
-      }, 1000);
+      applyDetail(detailData);
     };
 
     initAll();
@@ -1161,9 +1234,12 @@ function PlayPageClient() {
   };
 
   useEffect(() => {
+    const Artplayer = playerLibs?.Artplayer;
+    const Hls = playerLibs?.Hls;
     if (
       !Artplayer ||
       !Hls ||
+      (blockAdEnabled && !CustomHlsJsLoader) ||
       !videoUrl ||
       loading ||
       currentEpisodeIndex === null ||
@@ -1347,7 +1423,7 @@ function PlayPageClient() {
             name: '跳过片头片尾',
             html: '跳过片头片尾',
             switch: skipConfigRef.current.enable,
-            onSwitch: function (item) {
+            onSwitch: function (item: any) {
               const newConfig = {
                 ...skipConfigRef.current,
                 enable: !item.switch,
@@ -1568,7 +1644,7 @@ function PlayPageClient() {
       console.error('创建播放器失败:', err);
       setError('播放器初始化失败');
     }
-  }, [Artplayer, Hls, videoUrl, loading, blockAdEnabled]);
+  }, [playerLibs, CustomHlsJsLoader, videoUrl, loading, blockAdEnabled]);
 
   // 当组件卸载时清理定时器
   useEffect(() => {

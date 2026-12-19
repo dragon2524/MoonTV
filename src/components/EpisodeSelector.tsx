@@ -42,6 +42,9 @@ interface EpisodeSelectorProps {
   precomputedVideoInfo?: Map<string, VideoInfo>;
 }
 
+// 换源列表默认只测速前 N 个源，其余源由用户手动触发测速
+const DEFAULT_MEASURE_LIMIT = 3;
+
 /**
  * 选集组件，支持分页、自动滚动聚焦当前分页标签，以及换源功能。
  */
@@ -185,6 +188,9 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     return true;
   });
 
+  // 是否已手动请求测速全部源
+  const [measureAllRequested, setMeasureAllRequested] = useState(false);
+
   // 当切换到换源tab并且有源数据时，异步获取视频信息 - 移除 attemptedSources 依赖避免循环触发
   useEffect(() => {
     const fetchVideoInfosInBatches = async () => {
@@ -203,17 +209,30 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
 
       if (pendingSources.length === 0) return;
 
-      const batchSize = Math.ceil(pendingSources.length / 2);
+      // 默认只测速前 N 个源，其余由用户点击「测速全部」后再测
+      const targets = measureAllRequested
+        ? pendingSources
+        : pendingSources.slice(0, DEFAULT_MEASURE_LIMIT);
 
-      for (let start = 0; start < pendingSources.length; start += batchSize) {
-        const batch = pendingSources.slice(start, start + batchSize);
+      if (targets.length === 0) return;
+
+      const batchSize = Math.ceil(targets.length / 2);
+
+      for (let start = 0; start < targets.length; start += batchSize) {
+        const batch = targets.slice(start, start + batchSize);
         await Promise.all(batch.map(getVideoInfo));
       }
     };
 
     fetchVideoInfosInBatches();
     // 依赖项保持与之前一致
-  }, [activeTab, availableSources, getVideoInfo, optimizationEnabled]);
+  }, [
+    activeTab,
+    availableSources,
+    getVideoInfo,
+    optimizationEnabled,
+    measureAllRequested,
+  ]);
 
   // 升序分页标签
   const categoriesAsc = useMemo(() => {
@@ -422,6 +441,19 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
       {/* 换源 Tab 内容 */}
       {activeTab === 'sources' && (
         <div className='flex flex-col h-full mt-4'>
+          {!sourceSearchLoading &&
+            !sourceSearchError &&
+            !measureAllRequested &&
+            availableSources.length > DEFAULT_MEASURE_LIMIT && (
+              <div className='flex justify-end mb-2 flex-shrink-0'>
+                <button
+                  onClick={() => setMeasureAllRequested(true)}
+                  className='text-xs px-2 py-1 rounded border border-gray-400/60 text-gray-600 hover:text-green-600 dark:text-gray-300 dark:border-gray-600 dark:hover:text-green-400 transition-colors'
+                >
+                  测速全部 {availableSources.length} 个源
+                </button>
+              </div>
+            )}
           {sourceSearchLoading && (
             <div className='flex items-center justify-center py-8'>
               <div className='animate-spin rounded-full h-8 w-8 border-b-2 border-green-500'></div>
