@@ -74,8 +74,8 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=moontv-${{ env.PLATFORM_NAME }}
+          cache-to: type=gha,mode=max,scope=moontv-${{ env.PLATFORM_NAME }}
           outputs: type=cacheonly
 
       - name: Build and push by digest
@@ -87,6 +87,8 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=moontv-${{ env.PLATFORM_NAME }}
+          cache-to: type=gha,mode=max,scope=moontv-${{ env.PLATFORM_NAME }}
           outputs: type=image,name=ghcr.io/${{ steps.lowercase.outputs.owner }}/moontv,push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest

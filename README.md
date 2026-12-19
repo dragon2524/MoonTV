@@ -146,6 +146,10 @@ docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/dr
 
 ## Docker Compose 最佳实践
 
+> 运行时观测：镜像内置 `HEALTHCHECK`（探测 `/favicon.ico`，不受密码中间件影响），`docker compose ps` 会显示 healthy/unhealthy。
+> 建议给容器加日志轮转，避免长期运行写满磁盘：`logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }`。
+> 目前没有内置告警，可就近用平台告警（如 Uptime Kuma 探活 `/favicon.ico`）或 Prometheus `blackbox_exporter` 接入。
+
 若你使用 docker compose 部署，以下是一些 compose 示例
 
 ### local storage 版本

@@ -1,0 +1,36 @@
+version: 2
+updates:
+  # Next.js 应用依赖（pnpm-lock.yaml）
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # 固定在 SHA 上的 GitHub Actions 由 Dependabot 按版本注释跟进
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # 仅跟进基础镜像的补丁/次版本，主版本（如 Node 20 -> 24）需人工评估
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
