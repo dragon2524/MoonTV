@@ -128,15 +128,18 @@
 
 ### Docker 部署
 
+> 镜像由本仓库 CI 推送到 `ghcr.io/<仓库所有者>/moontv`，当前所有者为 `dragon2524`；若再次 fork，请把下方镜像地址替换成你的所有者名。
+> 可选环境变量见 [.env.example](.env.example)。
+
 #### 1. 直接运行（最简单，localstorage）
 
 ```bash
 # 拉取预构建镜像
-docker pull ghcr.io/senshinya/moontv:latest
+docker pull ghcr.io/dragon2524/moontv:latest
 
 # 运行容器
 # -d: 后台运行  -p: 映射端口 3000 -> 3000
-docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/senshinya/moontv:latest
+docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/dragon2524/moontv:latest
 ```
 
 访问 `http://服务器 IP:3000` 即可。（需自行到服务器控制台放通 `3000` 端口）
@@ -150,7 +153,7 @@ docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/se
 ```yaml
 services:
   moontv:
-    image: ghcr.io/senshinya/moontv:latest
+    image: ghcr.io/dragon2524/moontv:latest
     container_name: moontv
     restart: unless-stopped
     ports:
@@ -167,7 +170,7 @@ services:
 ```yaml
 services:
   moontv-core:
-    image: ghcr.io/senshinya/moontv:latest
+    image: ghcr.io/dragon2524/moontv:latest
     container_name: moontv
     restart: unless-stopped
     ports:

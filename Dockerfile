@@ -22,14 +22,10 @@ COPY --from=deps /app/node_modules ./node_modules
 # 复制全部源代码
 COPY . .
 
-# 在构建阶段也显式设置 DOCKER_ENV，
-# 确保 Next.js 在编译时即选择 Node Runtime 而不是 Edge Runtime
-RUN find ./src -type f -name "route.ts" -print0 \
-  | xargs -0 sed -i "s/export const runtime = 'edge';/export const runtime = 'nodejs';/g"
+# 将 Edge Runtime 的 API 路由改为 Node Runtime，并强制 layout 动态渲染。
+# 具体改动与锚点断言集中在本脚本中：上游代码结构变化会直接让构建失败，而不是静默跳过。
+RUN node scripts/docker-runtime-patch.mjs
 ENV DOCKER_ENV=true
-
-# For Docker builds, force dynamic rendering to read runtime environment variables.
-RUN sed -i "/const inter = Inter({ subsets: \['latin'] });/a export const dynamic = 'force-dynamic';" src/app/layout.tsx
 
 # 生成生产构建
 RUN pnpm run build
@@ -62,5 +58,9 @@ USER nextjs
 
 EXPOSE 3000
 
+# 健康检查使用不受鉴权中间件拦截的静态资源，避免 PASSWORD 未设置时被重定向
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+  CMD wget -q --spider http://127.0.0.1:3000/favicon.ico || exit 1
+
 # 使用自定义启动脚本，先预加载配置再启动服务器
-CMD ["node", "start.js"] 
+CMD ["node", "start.js"]
