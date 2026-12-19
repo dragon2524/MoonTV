@@ -132,17 +132,59 @@ export async function fetchDoubanCategories(
 }
 
 /**
+ * 客户端豆瓣数据缓存：同一会话内重复进入首页或豆瓣页时不再重复请求。
+ * 配合 inflight 去重，避免首页三个分类请求重复发起。
+ */
+const CLIENT_CACHE_TTL = 10 * 60 * 1000;
+const clientCache = new Map<string, { expires: number; value: DoubanResult }>();
+const inflightRequests = new Map<string, Promise<DoubanResult>>();
+
+async function withClientCache(
+  key: string,
+  loader: () => Promise<DoubanResult>
+): Promise<DoubanResult> {
+  const hit = clientCache.get(key);
+  if (hit && hit.expires > Date.now()) {
+    return hit.value;
+  }
+
+  const pending = inflightRequests.get(key);
+  if (pending) {
+    return pending;
+  }
+
+  const task = loader()
+    .then((value) => {
+      clientCache.set(key, {
+        expires: Date.now() + CLIENT_CACHE_TTL,
+        value,
+      });
+      return value;
+    })
+    .finally(() => {
+      inflightRequests.delete(key);
+    });
+
+  inflightRequests.set(key, task);
+  return task;
+}
+
+/**
  * 统一的豆瓣分类数据获取函数，根据代理设置选择使用服务端 API 或客户端代理获取
  */
 export async function getDoubanCategories(
   params: DoubanCategoriesParams
 ): Promise<DoubanResult> {
-  if (shouldUseDoubanClient()) {
-    // 使用客户端代理获取（当设置了代理 URL 时）
-    return fetchDoubanCategories(params);
-  } else {
+  const { kind, category, type, pageLimit = 20, pageStart = 0 } = params;
+  const cacheKey = `categories:${kind}:${category}:${type}:${pageLimit}:${pageStart}`;
+
+  return withClientCache(cacheKey, async () => {
+    if (shouldUseDoubanClient()) {
+      // 使用客户端代理获取（当设置了代理 URL 时）
+      return fetchDoubanCategories(params);
+    }
+
     // 使用服务端 API（当没有设置代理 URL 时）
-    const { kind, category, type, pageLimit = 20, pageStart = 0 } = params;
     const response = await fetch(
       `/api/douban/categories?kind=${kind}&category=${category}&type=${type}&limit=${pageLimit}&start=${pageStart}`
     );
@@ -160,7 +202,7 @@ export async function getDoubanCategories(
     }
 
     return response.json();
-  }
+  });
 }
 
 interface DoubanListParams {
@@ -174,10 +216,14 @@ export async function getDoubanList(
   params: DoubanListParams
 ): Promise<DoubanResult> {
   const { tag, type, pageLimit = 20, pageStart = 0 } = params;
-  if (shouldUseDoubanClient()) {
-    // 使用客户端代理获取（当设置了代理 URL 时）
-    return fetchDoubanList(params);
-  } else {
+  const cacheKey = `list:${tag}:${type}:${pageLimit}:${pageStart}`;
+
+  return withClientCache(cacheKey, async () => {
+    if (shouldUseDoubanClient()) {
+      // 使用客户端代理获取（当设置了代理 URL 时）
+      return fetchDoubanList(params);
+    }
+
     const response = await fetch(
       `/api/douban?tag=${tag}&type=${type}&pageSize=${pageLimit}&pageStart=${pageStart}`
     );
@@ -195,7 +241,7 @@ export async function getDoubanList(
     }
 
     return response.json();
-  }
+  });
 }
 
 export async function fetchDoubanList(

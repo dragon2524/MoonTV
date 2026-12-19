@@ -13,6 +13,11 @@ interface PageLayoutProps {
 const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
   return (
     <div className='w-full min-h-screen'>
+      {/* 键盘/读屏用户跳过侧边导航 */}
+      <a href='#main-content' className='skip-to-content'>
+        跳到主要内容
+      </a>
+
       {/* 移动端头部 */}
       <MobileHeader showBackButton={['/play'].includes(activePath)} />
 
@@ -40,7 +45,9 @@ const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
 
           {/* 主内容 */}
           <main
-            className='flex-1 md:min-h-0 mb-14 md:mb-0'
+            id='main-content'
+            tabIndex={-1}
+            className='flex-1 md:min-h-0 mb-14 md:mb-0 focus:outline-none'
             style={{
               paddingBottom: 'calc(3.5rem + env(safe-area-inset-bottom))',
             }}

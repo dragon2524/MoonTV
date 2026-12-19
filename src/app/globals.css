@@ -103,6 +103,46 @@ html:not(.dark) body {
   display: none; /* Chrome, Safari, Opera */
 }
 
+/* 键盘焦点可见性：仅在键盘导航时显示描边，不干扰鼠标点击 */
+:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+/* 尊重系统「减弱动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
+}
+
+/* 跳转到主内容（读屏/键盘用户跳过导航） */
+.skip-to-content {
+  position: absolute;
+  left: 0.5rem;
+  top: -3rem;
+  z-index: 100;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  background: #3b82f6;
+  color: #fff;
+  transition: top 0.2s ease;
+}
+
+.skip-to-content:focus {
+  top: 0.5rem;
+}
+
 /* View Transitions API 动画 */
 @keyframes slide-from-top {
   from {
