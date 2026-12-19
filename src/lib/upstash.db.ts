@@ -66,6 +66,16 @@ export class UpstashRedisStorage implements IStorage {
     return `u:${user}:pr:${key}`; // u:username:pr:source+id
   }
 
+  // 批量删除：单次 DEL 参数过多会超过请求长度限制，按批提交
+  private async deleteKeysByPattern(pattern: string): Promise<void> {
+    const keys = await withRetry(() => this.client.keys(pattern));
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < keys.length; i += CHUNK_SIZE) {
+      const batch = keys.slice(i, i + CHUNK_SIZE);
+      await withRetry(() => this.client.del(...batch));
+    }
+  }
+
   async getPlayRecord(
     userName: string,
     key: string
@@ -105,6 +115,11 @@ export class UpstashRedisStorage implements IStorage {
 
   async deletePlayRecord(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.prKey(userName, key)));
+  }
+
+  // 清空全部播放记录：批量 DEL，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    await this.deleteKeysByPattern(`u:${userName}:pr:*`);
   }
 
   // ---------- 收藏 ----------
@@ -147,6 +162,11 @@ export class UpstashRedisStorage implements IStorage {
 
   async deleteFavorite(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.favKey(userName, key)));
+  }
+
+  // 清空全部收藏：批量 DEL，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    await this.deleteKeysByPattern(`u:${userName}:fav:*`);
   }
 
   // ---------- 用户注册 / 登录 ----------

@@ -134,6 +134,13 @@ export class RedisStorage implements IStorage {
     await withRetry(() => this.client.del(this.prKey(userName, key)));
   }
 
+  // 清空全部播放记录：SCAN 出 key 后一次 DEL，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    const keys = await this.scanKeys(`u:${userName}:pr:*`);
+    if (keys.length === 0) return;
+    await withRetry(() => this.client.del(keys));
+  }
+
   // ---------- 收藏 ----------
   private favKey(user: string, key: string) {
     return `u:${user}:fav:${key}`;
@@ -175,6 +182,13 @@ export class RedisStorage implements IStorage {
 
   async deleteFavorite(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.favKey(userName, key)));
+  }
+
+  // 清空全部收藏：SCAN 出 key 后一次 DEL，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    const keys = await this.scanKeys(`u:${userName}:fav:*`);
+    if (keys.length === 0) return;
+    await withRetry(() => this.client.del(keys));
   }
 
   // ---------- 用户注册 / 登录 ----------

@@ -170,6 +170,20 @@ export class D1Storage implements IStorage {
     }
   }
 
+  // 清空全部播放记录：单条 DELETE，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    try {
+      const db = await this.getDatabase();
+      await db
+        .prepare('DELETE FROM play_records WHERE username = ?')
+        .bind(userName)
+        .run();
+    } catch (err) {
+      console.error('Failed to delete all play records:', err);
+      throw err;
+    }
+  }
+
   // 收藏相关
   async getFavorite(userName: string, key: string): Promise<Favorite | null> {
     try {
@@ -268,6 +282,20 @@ export class D1Storage implements IStorage {
         .run();
     } catch (err) {
       console.error('Failed to delete favorite:', err);
+      throw err;
+    }
+  }
+
+  // 清空全部收藏：单条 DELETE，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    try {
+      const db = await this.getDatabase();
+      await db
+        .prepare('DELETE FROM favorites WHERE username = ?')
+        .bind(userName)
+        .run();
+    } catch (err) {
+      console.error('Failed to delete all favorites:', err);
       throw err;
     }
   }

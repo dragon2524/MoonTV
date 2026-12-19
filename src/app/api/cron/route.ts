@@ -8,6 +8,19 @@ import { SearchResult } from '@/lib/types';
 
 export const runtime = 'edge';
 
+// Serverless / Edge 平台在响应返回后会冻结或终止实例，fire-and-forget 的后台任务
+// 随时可能被中断（且无法感知失败）。这里改为显式 await + 软超时：
+// 在平台执行时限内尽量完成刷新，超时则返回已完成的部分结果。
+// Edge Runtime 的请求时限通常为 30s，保留 5s 余量用于组装响应。
+const CRON_MAX_DURATION_MS = 25_000;
+
+interface RefreshSummary {
+  users: number;
+  playRecords: { scanned: number; updated: number };
+  favorites: { scanned: number; updated: number };
+  timedOut: boolean;
+}
+
 export async function GET(request: NextRequest) {
   console.log(request.url);
 
@@ -31,12 +44,17 @@ export async function GET(request: NextRequest) {
   try {
     console.log('Cron job triggered:', new Date().toISOString());
 
-    refreshRecordAndFavorites();
+    const result = await refreshRecordAndFavorites(
+      Date.now() + CRON_MAX_DURATION_MS
+    );
 
     return NextResponse.json({
       success: true,
-      message: 'Cron job executed successfully',
+      message: result.timedOut
+        ? 'Cron job partially executed (time limit reached)'
+        : 'Cron job executed successfully',
       timestamp: new Date().toISOString(),
+      result,
     });
   } catch (error) {
     console.error('Cron job failed:', error);
@@ -53,19 +71,36 @@ export async function GET(request: NextRequest) {
   }
 }
 
-async function refreshRecordAndFavorites() {
+/**
+ * 刷新全部用户的播放记录 / 收藏集数。
+ * @param deadline 超时时间戳，超过后停止处理并标记 timedOut
+ */
+async function refreshRecordAndFavorites(
+  deadline: number
+): Promise<RefreshSummary> {
+  const summary: RefreshSummary = {
+    users: 0,
+    playRecords: { scanned: 0, updated: 0 },
+    favorites: { scanned: 0, updated: 0 },
+    timedOut: false,
+  };
+
   if (
     (process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage') === 'localstorage'
   ) {
     console.log('跳过刷新：当前使用 localstorage 存储模式');
-    return;
+    return summary;
   }
+
+  const isTimedOut = () => Date.now() >= deadline;
 
   try {
     const users = await db.getAllUsers();
     if (process.env.USERNAME && !users.includes(process.env.USERNAME)) {
       users.push(process.env.USERNAME);
     }
+    summary.users = users.length;
+
     // 函数级缓存：key 为 `${source}+${id}`，值为 Promise<VideoDetail | null>
     const detailCache = new Map<string, Promise<SearchResult | null>>();
 
@@ -98,15 +133,25 @@ async function refreshRecordAndFavorites() {
     };
 
     for (const user of users) {
+      if (isTimedOut()) {
+        summary.timedOut = true;
+        console.warn(`刷新超时，剩余用户未处理: ${user}`);
+        break;
+      }
+
       console.log(`开始处理用户: ${user}`);
 
       // 播放记录
       try {
         const playRecords = await db.getAllPlayRecords(user);
         const totalRecords = Object.keys(playRecords).length;
-        let processedRecords = 0;
 
         for (const [key, record] of Object.entries(playRecords)) {
+          if (isTimedOut()) {
+            summary.timedOut = true;
+            break;
+          }
+
           try {
             const [source, id] = key.split('+');
             if (!source || !id) {
@@ -119,6 +164,8 @@ async function refreshRecordAndFavorites() {
               console.warn(`跳过无法获取详情的播放记录: ${key}`);
               continue;
             }
+
+            summary.playRecords.scanned++;
 
             const episodeCount = detail.episodes?.length || 0;
             if (episodeCount > 0 && episodeCount !== record.total_episodes) {
@@ -134,19 +181,20 @@ async function refreshRecordAndFavorites() {
                 save_time: record.save_time,
                 search_title: record.search_title,
               });
+              summary.playRecords.updated++;
               console.log(
                 `更新播放记录: ${record.title} (${record.total_episodes} -> ${episodeCount})`
               );
             }
-
-            processedRecords++;
           } catch (err) {
             console.error(`处理播放记录失败 (${key}):`, err);
             // 继续处理下一个记录
           }
         }
 
-        console.log(`播放记录处理完成: ${processedRecords}/${totalRecords}`);
+        console.log(
+          `播放记录处理完成: ${summary.playRecords.scanned}/${totalRecords}`
+        );
       } catch (err) {
         console.error(`获取用户播放记录失败 (${user}):`, err);
       }
@@ -155,9 +203,13 @@ async function refreshRecordAndFavorites() {
       try {
         const favorites = await db.getAllFavorites(user);
         const totalFavorites = Object.keys(favorites).length;
-        let processedFavorites = 0;
 
         for (const [key, fav] of Object.entries(favorites)) {
+          if (isTimedOut()) {
+            summary.timedOut = true;
+            break;
+          }
+
           try {
             const [source, id] = key.split('+');
             if (!source || !id) {
@@ -171,6 +223,8 @@ async function refreshRecordAndFavorites() {
               continue;
             }
 
+            summary.favorites.scanned++;
+
             const favEpisodeCount = favDetail.episodes?.length || 0;
             if (favEpisodeCount > 0 && favEpisodeCount !== fav.total_episodes) {
               await db.saveFavorite(user, source, id, {
@@ -182,19 +236,20 @@ async function refreshRecordAndFavorites() {
                 save_time: fav.save_time,
                 search_title: fav.search_title,
               });
+              summary.favorites.updated++;
               console.log(
                 `更新收藏: ${fav.title} (${fav.total_episodes} -> ${favEpisodeCount})`
               );
             }
-
-            processedFavorites++;
           } catch (err) {
             console.error(`处理收藏失败 (${key}):`, err);
             // 继续处理下一个收藏
           }
         }
 
-        console.log(`收藏处理完成: ${processedFavorites}/${totalFavorites}`);
+        console.log(
+          `收藏处理完成: ${summary.favorites.scanned}/${totalFavorites}`
+        );
       } catch (err) {
         console.error(`获取用户收藏失败 (${user}):`, err);
       }
@@ -204,4 +259,6 @@ async function refreshRecordAndFavorites() {
   } catch (err) {
     console.error('刷新播放记录/收藏任务启动失败', err);
   }
+
+  return summary;
 }
