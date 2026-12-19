@@ -2,7 +2,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getAuthInfoFromCookie } from '@/lib/auth';
+import { getAuthInfoFromCookie, verifyLocalAuthToken } from '@/lib/auth';
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -27,9 +27,13 @@ export async function middleware(request: NextRequest) {
     return handleAuthFailure(request, pathname);
   }
 
-  // localstorage模式：在middleware中完成验证
+  // localstorage模式：校验不可逆令牌（cookie 中不再保存明文密码）
   if (storageType === 'localstorage') {
-    if (!authInfo.password || authInfo.password !== process.env.PASSWORD) {
+    const isValidToken = await verifyLocalAuthToken(
+      authInfo,
+      process.env.PASSWORD
+    );
+    if (!isValidToken) {
       return handleAuthFailure(request, pathname);
     }
     return NextResponse.next();
@@ -125,6 +129,11 @@ function shouldSkipAuth(pathname: string): boolean {
     '/icons/',
     '/logo.png',
     '/screenshot.png',
+    // PWA 相关静态资源：Service Worker 脚本若被重定向会导致注册失败
+    '/sw.js',
+    '/workbox-',
+    '/screenshot',
+    '/apple-touch-icon',
   ];
 
   return skipPaths.some((path) => pathname.startsWith(path));

@@ -3,7 +3,7 @@
 
 import { ChevronUp, Search, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   addSearchHistory,
@@ -30,6 +30,8 @@ function SearchPageClient() {
   const [isLoading, setIsLoading] = useState(false);
   const [showResults, setShowResults] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  // 用于取消上一次搜索请求，避免旧响应覆盖新结果
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   // 获取默认聚合设置：只读取用户本地设置，默认为 true
   const getDefaultAggregate = () => {
@@ -112,22 +114,6 @@ function SearchPageClient() {
       return document.body.scrollTop || 0;
     };
 
-    // 使用 requestAnimationFrame 持续检测滚动位置
-    let isRunning = false;
-    const checkScrollPosition = () => {
-      if (!isRunning) return;
-
-      const scrollTop = getScrollTop();
-      const shouldShow = scrollTop > 300;
-      setShowBackToTop(shouldShow);
-
-      requestAnimationFrame(checkScrollPosition);
-    };
-
-    // 启动持续检测
-    isRunning = true;
-    checkScrollPosition();
-
     // 监听 body 元素的滚动事件
     const handleScroll = () => {
       const scrollTop = getScrollTop();
@@ -138,7 +124,6 @@ function SearchPageClient() {
 
     return () => {
       unsubscribe();
-      isRunning = false; // 停止 requestAnimationFrame 循环
 
       // 移除 body 滚动事件监听器
       document.body.removeEventListener('scroll', handleScroll);
@@ -160,10 +145,16 @@ function SearchPageClient() {
   }, [searchParams]);
 
   const fetchSearchResults = async (query: string) => {
+    // 取消上一次未完成的请求，避免竞态与重复流量
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     try {
       setIsLoading(true);
       const response = await fetch(
-        `/api/search?q=${encodeURIComponent(query.trim())}`
+        `/api/search?q=${encodeURIComponent(query.trim())}`,
+        { signal: controller.signal }
       );
       const data = await response.json();
       let results = data.results;
@@ -205,9 +196,13 @@ function SearchPageClient() {
       );
       setShowResults(true);
     } catch (error) {
+      // 主动取消的请求不需要清空已有结果
+      if ((error as Error).name === 'AbortError') return;
       setSearchResults([]);
     } finally {
-      setIsLoading(false);
+      if (searchAbortRef.current === controller) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -221,9 +216,13 @@ function SearchPageClient() {
     setIsLoading(true);
     setShowResults(true);
 
-    router.push(`/search?q=${encodeURIComponent(trimmed)}`);
-    // 直接发请求
-    fetchSearchResults(trimmed);
+    // 搜索词变化时由 searchParams 的副作用统一发起请求；
+    // 仅当搜索词不变（重复提交）时直接请求，避免一次提交发两次请求
+    if (trimmed === (searchParams.get('q') || '').trim()) {
+      fetchSearchResults(trimmed);
+    } else {
+      router.push(`/search?q=${encodeURIComponent(trimmed)}`);
+    }
 
     // 保存到搜索历史 (事件监听会自动更新界面)
     addSearchHistory(trimmed);

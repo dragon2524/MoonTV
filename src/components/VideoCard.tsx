@@ -9,11 +9,11 @@ import {
   deleteFavorite,
   deletePlayRecord,
   generateStorageKey,
-  isFavorited,
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { SearchResult } from '@/lib/types';
+import { loadFavorites, updateFavoritesCache } from '@/lib/favorites-cache';
+import { Favorite, SearchResult } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
 
 import { ImagePlaceholder } from '@/components/ImagePlaceholder';
@@ -112,33 +112,35 @@ export default function VideoCard({
       : 'tv'
     : type;
 
-  // 获取收藏状态
+  // 获取收藏状态（走批量缓存，避免每张卡片各自请求存储）
   useEffect(() => {
     if (from === 'douban' || !actualSource || !actualId) return;
 
-    const fetchFavoriteStatus = async () => {
-      try {
-        const fav = await isFavorited(actualSource, actualId);
-        setFavorited(fav);
-      } catch (err) {
-        throw new Error('检查收藏状态失败');
-      }
-    };
+    const storageKey = generateStorageKey(actualSource, actualId);
+    let cancelled = false;
 
-    fetchFavoriteStatus();
+    loadFavorites()
+      .then((favorites) => {
+        if (!cancelled) setFavorited(!!favorites[storageKey]);
+      })
+      .catch(() => {
+        /* 读取失败时保持未收藏状态 */
+      });
 
     // 监听收藏状态更新事件
-    const storageKey = generateStorageKey(actualSource, actualId);
     const unsubscribe = subscribeToDataUpdates(
       'favoritesUpdated',
       (newFavorites: Record<string, any>) => {
+        updateFavoritesCache(newFavorites as Record<string, Favorite>);
         // 检查当前项目是否在新的收藏列表中
-        const isNowFavorited = !!newFavorites[storageKey];
-        setFavorited(isNowFavorited);
+        setFavorited(!!newFavorites[storageKey]);
       }
     );
 
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [from, actualSource, actualId]);
 
   const handleToggleFavorite = useCallback(

@@ -1,6 +1,7 @@
 /* eslint-disable no-console, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
 import { AdminConfig } from './admin.types';
+import { hashPassword, verifyPassword } from './password';
 import { Favorite, IStorage, PlayRecord, SkipConfig } from './types';
 
 // 搜索历史最大条数
@@ -169,6 +170,20 @@ export class D1Storage implements IStorage {
     }
   }
 
+  // 清空全部播放记录：单条 DELETE，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    try {
+      const db = await this.getDatabase();
+      await db
+        .prepare('DELETE FROM play_records WHERE username = ?')
+        .bind(userName)
+        .run();
+    } catch (err) {
+      console.error('Failed to delete all play records:', err);
+      throw err;
+    }
+  }
+
   // 收藏相关
   async getFavorite(userName: string, key: string): Promise<Favorite | null> {
     try {
@@ -271,13 +286,28 @@ export class D1Storage implements IStorage {
     }
   }
 
+  // 清空全部收藏：单条 DELETE，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    try {
+      const db = await this.getDatabase();
+      await db
+        .prepare('DELETE FROM favorites WHERE username = ?')
+        .bind(userName)
+        .run();
+    } catch (err) {
+      console.error('Failed to delete all favorites:', err);
+      throw err;
+    }
+  }
+
   // 用户相关
   async registerUser(userName: string, password: string): Promise<void> {
     try {
       const db = await this.getDatabase();
+      const hashed = await hashPassword(password);
       await db
         .prepare('INSERT INTO users (username, password) VALUES (?, ?)')
-        .bind(userName, password)
+        .bind(userName, hashed)
         .run();
     } catch (err) {
       console.error('Failed to register user:', err);
@@ -293,7 +323,25 @@ export class D1Storage implements IStorage {
         .bind(userName)
         .first<{ password: string }>();
 
-      return result?.password === password;
+      if (!result?.password) return false;
+
+      const { valid, needsUpgrade } = await verifyPassword(
+        password,
+        result.password
+      );
+      if (valid && needsUpgrade) {
+        // 旧数据为明文，校验成功后升级为哈希
+        try {
+          const hashed = await hashPassword(password);
+          await db
+            .prepare('UPDATE users SET password = ? WHERE username = ?')
+            .bind(hashed, userName)
+            .run();
+        } catch (err) {
+          console.error('升级密码哈希失败:', err);
+        }
+      }
+      return valid;
     } catch (err) {
       console.error('Failed to verify user:', err);
       throw err;
@@ -318,9 +366,10 @@ export class D1Storage implements IStorage {
   async changePassword(userName: string, newPassword: string): Promise<void> {
     try {
       const db = await this.getDatabase();
+      const hashed = await hashPassword(newPassword);
       await db
         .prepare('UPDATE users SET password = ? WHERE username = ?')
-        .bind(newPassword, userName)
+        .bind(hashed, userName)
         .run();
     } catch (err) {
       console.error('Failed to change password:', err);

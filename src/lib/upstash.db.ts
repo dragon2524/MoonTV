@@ -3,6 +3,7 @@
 import { Redis } from '@upstash/redis';
 
 import { AdminConfig } from './admin.types';
+import { hashPassword, verifyPassword } from './password';
 import { Favorite, IStorage, PlayRecord, SkipConfig } from './types';
 
 // 搜索历史最大条数
@@ -65,6 +66,16 @@ export class UpstashRedisStorage implements IStorage {
     return `u:${user}:pr:${key}`; // u:username:pr:source+id
   }
 
+  // 批量删除：单次 DEL 参数过多会超过请求长度限制，按批提交
+  private async deleteKeysByPattern(pattern: string): Promise<void> {
+    const keys = await withRetry(() => this.client.keys(pattern));
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < keys.length; i += CHUNK_SIZE) {
+      const batch = keys.slice(i, i + CHUNK_SIZE);
+      await withRetry(() => this.client.del(...batch));
+    }
+  }
+
   async getPlayRecord(
     userName: string,
     key: string
@@ -90,20 +101,28 @@ export class UpstashRedisStorage implements IStorage {
     const keys: string[] = await withRetry(() => this.client.keys(pattern));
     if (keys.length === 0) return {};
 
+    // 一次 MGET 取回全部值，避免逐条 Round Trip
+    const values = await withRetry(() => this.client.mget(keys));
+
     const result: Record<string, PlayRecord> = {};
-    for (const fullKey of keys) {
-      const value = await withRetry(() => this.client.get(fullKey));
+    keys.forEach((fullKey: string, index: number) => {
+      const value = values[index];
       if (value) {
         // 截取 source+id 部分
         const keyPart = ensureString(fullKey.replace(`u:${userName}:pr:`, ''));
         result[keyPart] = value as PlayRecord;
       }
-    }
+    });
     return result;
   }
 
   async deletePlayRecord(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.prKey(userName, key)));
+  }
+
+  // 清空全部播放记录：批量 DEL，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    await this.deleteKeysByPattern(`u:${userName}:pr:*`);
   }
 
   // ---------- 收藏 ----------
@@ -133,19 +152,27 @@ export class UpstashRedisStorage implements IStorage {
     const keys: string[] = await withRetry(() => this.client.keys(pattern));
     if (keys.length === 0) return {};
 
+    // 一次 MGET 取回全部值，避免逐条 Round Trip
+    const values = await withRetry(() => this.client.mget(keys));
+
     const result: Record<string, Favorite> = {};
-    for (const fullKey of keys) {
-      const value = await withRetry(() => this.client.get(fullKey));
+    keys.forEach((fullKey: string, index: number) => {
+      const value = values[index];
       if (value) {
         const keyPart = ensureString(fullKey.replace(`u:${userName}:fav:`, ''));
         result[keyPart] = value as Favorite;
       }
-    }
+    });
     return result;
   }
 
   async deleteFavorite(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.favKey(userName, key)));
+  }
+
+  // 清空全部收藏：批量 DEL，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    await this.deleteKeysByPattern(`u:${userName}:fav:*`);
   }
 
   // ---------- 用户注册 / 登录 ----------
@@ -154,8 +181,8 @@ export class UpstashRedisStorage implements IStorage {
   }
 
   async registerUser(userName: string, password: string): Promise<void> {
-    // 简单存储明文密码，生产环境应加密
-    await withRetry(() => this.client.set(this.userPwdKey(userName), password));
+    const hashed = await hashPassword(password);
+    await withRetry(() => this.client.set(this.userPwdKey(userName), hashed));
   }
 
   async verifyUser(userName: string, password: string): Promise<boolean> {
@@ -163,8 +190,22 @@ export class UpstashRedisStorage implements IStorage {
       this.client.get(this.userPwdKey(userName))
     );
     if (stored === null) return false;
-    // 确保比较时都是字符串类型
-    return ensureString(stored) === password;
+    const { valid, needsUpgrade } = await verifyPassword(
+      password,
+      ensureString(stored)
+    );
+    if (valid && needsUpgrade) {
+      // 旧数据为明文，校验成功后升级为哈希
+      try {
+        const hashed = await hashPassword(password);
+        await withRetry(() =>
+          this.client.set(this.userPwdKey(userName), hashed)
+        );
+      } catch (err) {
+        console.error('升级密码哈希失败:', err);
+      }
+    }
+    return valid;
   }
 
   // 检查用户是否存在
@@ -178,10 +219,8 @@ export class UpstashRedisStorage implements IStorage {
 
   // 修改用户密码
   async changePassword(userName: string, newPassword: string): Promise<void> {
-    // 简单存储明文密码，生产环境应加密
-    await withRetry(() =>
-      this.client.set(this.userPwdKey(userName), newPassword)
-    );
+    const hashed = await hashPassword(newPassword);
+    await withRetry(() => this.client.set(this.userPwdKey(userName), hashed));
   }
 
   // 删除用户及其所有数据

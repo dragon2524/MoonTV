@@ -103,15 +103,8 @@ export async function DELETE(request: NextRequest) {
 
       await db.deletePlayRecord(username, source, id);
     } else {
-      // 未提供 key，则清空全部播放记录
-      // 目前 DbManager 没有对应方法，这里直接遍历删除
-      const all = await db.getAllPlayRecords(username);
-      await Promise.all(
-        Object.keys(all).map(async (k) => {
-          const [s, i] = k.split('+');
-          if (s && i) await db.deletePlayRecord(username, s, i);
-        })
-      );
+      // 清空全部：一次批量操作，避免逐条请求存储
+      await db.deleteAllPlayRecords(username);
     }
 
     return NextResponse.json({ success: true }, { status: 200 });

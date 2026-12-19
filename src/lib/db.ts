@@ -89,6 +89,11 @@ export class DbManager {
     await this.storage.deletePlayRecord(userName, key);
   }
 
+  // 清空全部播放记录（一次批量操作）
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    await this.storage.deleteAllPlayRecords(userName);
+  }
+
   // 收藏相关方法
   async getFavorite(
     userName: string,
@@ -122,6 +127,11 @@ export class DbManager {
   ): Promise<void> {
     const key = generateStorageKey(source, id);
     await this.storage.deleteFavorite(userName, key);
+  }
+
+  // 清空全部收藏（一次批量操作）
+  async deleteAllFavorites(userName: string): Promise<void> {
+    await this.storage.deleteAllFavorites(userName);
   }
 
   async isFavorited(

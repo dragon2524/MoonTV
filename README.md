@@ -128,20 +128,27 @@
 
 ### Docker 部署
 
+> 镜像由本仓库 CI 推送到 `ghcr.io/<仓库所有者>/moontv`，当前所有者为 `dragon2524`；若再次 fork，请把下方镜像地址替换成你的所有者名。
+> 可选环境变量见 [.env.example](.env.example)。
+
 #### 1. 直接运行（最简单，localstorage）
 
 ```bash
 # 拉取预构建镜像
-docker pull ghcr.io/senshinya/moontv:latest
+docker pull ghcr.io/dragon2524/moontv:latest
 
 # 运行容器
 # -d: 后台运行  -p: 映射端口 3000 -> 3000
-docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/senshinya/moontv:latest
+docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/dragon2524/moontv:latest
 ```
 
 访问 `http://服务器 IP:3000` 即可。（需自行到服务器控制台放通 `3000` 端口）
 
 ## Docker Compose 最佳实践
+
+> 运行时观测：镜像内置 `HEALTHCHECK`（探测 `/favicon.ico`，不受密码中间件影响），`docker compose ps` 会显示 healthy/unhealthy。
+> 建议给容器加日志轮转，避免长期运行写满磁盘：`logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }`。
+> 目前没有内置告警，可就近用平台告警（如 Uptime Kuma 探活 `/favicon.ico`）或 Prometheus `blackbox_exporter` 接入。
 
 若你使用 docker compose 部署，以下是一些 compose 示例
 
@@ -150,7 +157,7 @@ docker run -d --name moontv -p 3000:3000 --env PASSWORD=your_password ghcr.io/se
 ```yaml
 services:
   moontv:
-    image: ghcr.io/senshinya/moontv:latest
+    image: ghcr.io/dragon2524/moontv:latest
     container_name: moontv
     restart: unless-stopped
     ports:
@@ -167,7 +174,7 @@ services:
 ```yaml
 services:
   moontv-core:
-    image: ghcr.io/senshinya/moontv:latest
+    image: ghcr.io/dragon2524/moontv:latest
     container_name: moontv
     restart: unless-stopped
     ports:
