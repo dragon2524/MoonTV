@@ -1,6 +1,7 @@
 /* eslint-disable no-console,@typescript-eslint/no-explicit-any */
 import { NextRequest, NextResponse } from 'next/server';
 
+import { generateLocalAuthToken, hmacSha256Hex } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 
@@ -15,52 +16,17 @@ const STORAGE_TYPE =
     | 'upstash'
     | undefined) || 'localstorage';
 
-// 生成签名
-async function generateSignature(
-  data: string,
-  secret: string
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(secret);
-  const messageData = encoder.encode(data);
-
-  // 导入密钥
-  const key = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-
-  // 生成签名
-  const signature = await crypto.subtle.sign('HMAC', key, messageData);
-
-  // 转换为十六进制字符串
-  return Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 // 生成认证Cookie（带签名）
 async function generateAuthCookie(
   username?: string,
-  password?: string,
-  role?: 'owner' | 'admin' | 'user',
-  includePassword = false
+  role?: 'owner' | 'admin' | 'user'
 ): Promise<string> {
   const authData: any = { role: role || 'user' };
-
-  // 只在需要时包含 password
-  if (includePassword && password) {
-    authData.password = password;
-  }
 
   if (username && process.env.PASSWORD) {
     authData.username = username;
     // 使用密码作为密钥对用户名进行签名
-    const signature = await generateSignature(username, process.env.PASSWORD);
-    authData.signature = signature;
+    authData.signature = await hmacSha256Hex(username, process.env.PASSWORD);
     authData.timestamp = Date.now(); // 添加时间戳防重放攻击
   }
 
@@ -102,13 +68,13 @@ export async function POST(req: NextRequest) {
       }
 
       // 验证成功，设置认证cookie
+      // localstorage 模式只保存不可逆令牌，不再把明文口令写进 cookie
       const response = NextResponse.json({ ok: true });
-      const cookieValue = await generateAuthCookie(
-        undefined,
-        password,
-        'user',
-        true
-      ); // localstorage 模式包含 password
+      const timestamp = Date.now();
+      const token = await generateLocalAuthToken(timestamp, envPassword);
+      const cookieValue = encodeURIComponent(
+        JSON.stringify({ role: 'user', token, timestamp })
+      );
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期
 
@@ -116,7 +82,7 @@ export async function POST(req: NextRequest) {
         path: '/',
         expires,
         sameSite: 'lax', // 改为 lax 以支持 PWA
-        httpOnly: false, // PWA 需要客户端可访问
+        httpOnly: true, // 令牌仅服务端可见，避免被脚本窃取
         secure: false, // 根据协议自动设置
       });
 
@@ -140,12 +106,7 @@ export async function POST(req: NextRequest) {
     ) {
       // 验证成功，设置认证cookie
       const response = NextResponse.json({ ok: true });
-      const cookieValue = await generateAuthCookie(
-        username,
-        password,
-        'owner',
-        false
-      ); // 数据库模式不包含 password
+      const cookieValue = await generateAuthCookie(username, 'owner'); // 数据库模式不包含 password
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期
 
@@ -182,9 +143,7 @@ export async function POST(req: NextRequest) {
       const response = NextResponse.json({ ok: true });
       const cookieValue = await generateAuthCookie(
         username,
-        password,
-        user?.role || 'user',
-        false
+        user?.role || 'user'
       ); // 数据库模式不包含 password
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期

@@ -2,7 +2,7 @@ import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
 
-interface ApiSearchItem {
+interface SearchApiItem {
   vod_id: string;
   vod_name: string;
   vod_pic: string;
@@ -13,6 +13,11 @@ interface ApiSearchItem {
   vod_content?: string;
   vod_douban_id?: number;
   type_name?: string;
+}
+
+interface SearchApiResponse {
+  list?: SearchApiItem[];
+  pagecount?: number;
 }
 
 export async function searchFromApi(
@@ -30,7 +35,7 @@ export async function searchFromApi(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    let data: any;
+    let data: SearchApiResponse;
     try {
       const response = await fetch(apiUrl, {
         headers: API_CONFIG.search.headers,
@@ -55,7 +60,7 @@ export async function searchFromApi(
       return [];
     }
     // 处理第一页结果
-    const results = data.list.map((item: ApiSearchItem) => {
+    const results = data.list.map((item: SearchApiItem) => {
       let episodes: string[] = [];
 
       // 使用正则表达式从 vod_play_url 提取 m3u8 链接
@@ -136,7 +141,7 @@ export async function searchFromApi(
               if (!pageData || !pageData.list || !Array.isArray(pageData.list))
                 return [];
 
-              return pageData.list.map((item: ApiSearchItem) => {
+              return pageData.list.map((item: SearchApiItem) => {
                 let episodes: string[] = [];
 
                 // 使用正则表达式从 vod_play_url 提取 m3u8 链接
@@ -198,6 +203,81 @@ export async function searchFromApi(
 // 匹配 m3u8 链接的正则
 const M3U8_PATTERN = /(https?:\/\/[^"'\s]+?\.m3u8)/g;
 
+// 聚合搜索的并发上限，避免一次性向所有源扇出大量子请求
+const SEARCH_CONCURRENCY = 6;
+// 进程内结果缓存，默认 60 秒；CDN 缓存仍由路由的 Cache-Control 控制
+const SEARCH_CACHE_TTL = 60 * 1000;
+const SEARCH_CACHE_MAX_ENTRIES = 200;
+const searchResultCache = new Map<
+  string,
+  { expires: number; results: SearchResult[] }
+>();
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (let index = cursor++; index < items.length; index = cursor++) {
+      results[index] = await fn(items[index]);
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * 聚合所有可用源进行搜索：并发池 + 进程内短缓存。
+ * 单个源失败不影响整体结果（searchFromApi 内部已兜底为空数组）。
+ */
+export async function searchAllSites(
+  apiSites: ApiSite[],
+  query: string,
+  maxSearchPages: number,
+  cacheTtl: number = SEARCH_CACHE_TTL
+): Promise<SearchResult[]> {
+  if (apiSites.length === 0) return [];
+
+  const cacheKey = `${maxSearchPages}|${apiSites
+    .map((site) => site.key)
+    .sort()
+    .join(',')}|${query}`;
+
+  const cached = searchResultCache.get(cacheKey);
+  if (cached) {
+    if (cached.expires > Date.now()) {
+      return cached.results;
+    }
+    searchResultCache.delete(cacheKey);
+  }
+
+  const pageResults = await mapWithConcurrency(
+    apiSites,
+    SEARCH_CONCURRENCY,
+    (site) => searchFromApi(site, query, maxSearchPages)
+  );
+  const results = pageResults.flat();
+
+  if (cacheTtl > 0) {
+    if (searchResultCache.size >= SEARCH_CACHE_MAX_ENTRIES) {
+      const oldestKey = searchResultCache.keys().next().value;
+      if (oldestKey) searchResultCache.delete(oldestKey);
+    }
+    searchResultCache.set(cacheKey, {
+      expires: Date.now() + cacheTtl,
+      results,
+    });
+  }
+
+  return results;
+}
+
 export async function getDetailFromApi(
   apiSite: ApiSite,
   id: string
@@ -211,7 +291,7 @@ export async function getDetailFromApi(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-  let data: any;
+  let data: SearchApiResponse;
   try {
     const response = await fetch(detailUrl, {
       headers: API_CONFIG.detail.headers,
@@ -274,7 +354,7 @@ export async function getDetailFromApi(
     year: videoDetail.vod_year
       ? videoDetail.vod_year.match(/\d{4}/)?.[0] || ''
       : 'unknown',
-    desc: cleanHtmlTags(videoDetail.vod_content),
+    desc: cleanHtmlTags(videoDetail.vod_content || ''),
     type_name: videoDetail.type_name,
     douban_id: videoDetail.vod_douban_id,
   };
