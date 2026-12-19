@@ -4,8 +4,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { generateLocalAuthToken, hmacSha256Hex } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit';
+import {
+  constantTimeEqual,
+  USERNAME_MAX_LENGTH,
+  validatePasswordInput,
+} from '@/lib/validation';
 
 export const runtime = 'edge';
+
+// 登录限流：同一来源 5 分钟内最多 10 次尝试，抬高撞库成本
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
 
 // 读取存储类型环境变量，默认 localstorage
 const STORAGE_TYPE =
@@ -15,6 +25,13 @@ const STORAGE_TYPE =
     | 'd1'
     | 'upstash'
     | undefined) || 'localstorage';
+
+function tooManyRequests(retryAfter: number) {
+  return NextResponse.json(
+    { error: '尝试过于频繁，请稍后再试' },
+    { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+  );
+}
 
 // 生成认证Cookie（带签名）
 async function generateAuthCookie(
@@ -56,11 +73,23 @@ export async function POST(req: NextRequest) {
       }
 
       const { password } = await req.json();
-      if (typeof password !== 'string') {
-        return NextResponse.json({ error: '密码不能为空' }, { status: 400 });
+
+      const passwordError = validatePasswordInput(password);
+      if (passwordError) {
+        return NextResponse.json({ error: passwordError }, { status: 400 });
       }
 
-      if (password !== envPassword) {
+      const rateLimit = consumeRateLimit(
+        `login:${getClientIp(req.headers)}`,
+        LOGIN_MAX_ATTEMPTS,
+        LOGIN_WINDOW_MS
+      );
+      if (!rateLimit.allowed) {
+        return tooManyRequests(rateLimit.retryAfter);
+      }
+
+      // 定长比较，避免通过响应时间推测口令
+      if (!constantTimeEqual(password, envPassword)) {
         return NextResponse.json(
           { ok: false, error: '密码错误' },
           { status: 401 }
@@ -95,14 +124,28 @@ export async function POST(req: NextRequest) {
     if (!username || typeof username !== 'string') {
       return NextResponse.json({ error: '用户名不能为空' }, { status: 400 });
     }
-    if (!password || typeof password !== 'string') {
-      return NextResponse.json({ error: '密码不能为空' }, { status: 400 });
+    if (username.length > USERNAME_MAX_LENGTH) {
+      return NextResponse.json({ error: '用户名或密码错误' }, { status: 401 });
+    }
+    const passwordError = validatePasswordInput(password);
+    if (passwordError) {
+      return NextResponse.json({ error: passwordError }, { status: 400 });
+    }
+
+    // 限流维度带上用户名，避免同一出口 IP 下误伤其他用户
+    const rateLimit = consumeRateLimit(
+      `login:${getClientIp(req.headers)}:${username}`,
+      LOGIN_MAX_ATTEMPTS,
+      LOGIN_WINDOW_MS
+    );
+    if (!rateLimit.allowed) {
+      return tooManyRequests(rateLimit.retryAfter);
     }
 
     // 可能是站长，直接读环境变量
     if (
       username === process.env.USERNAME &&
-      password === process.env.PASSWORD
+      constantTimeEqual(password, process.env.PASSWORD || '')
     ) {
       // 验证成功，设置认证cookie
       const response = NextResponse.json({ ok: true });

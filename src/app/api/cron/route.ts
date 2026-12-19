@@ -22,12 +22,26 @@ interface RefreshSummary {
 }
 
 export async function GET(request: NextRequest) {
-  console.log(request.url);
+  // 只记录路径，不记录完整 URL（避免 ?token=<CRON_SECRET> 落入日志）
+  console.log(`[cron] ${request.nextUrl.pathname}`);
 
   // 鉴权：/api/cron 不在 middleware 的认证范围内，需要在路由内自行校验
   // 配置了 CRON_SECRET 时，要求 Authorization: Bearer <secret> 或 ?token=<secret>
   const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret) {
+  if (!cronSecret) {
+    // 未配置密钥时，生产环境拒绝执行，避免任何人都能触发全量刷新（滥用 / 资源耗尽）
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[cron] 未配置 CRON_SECRET，拒绝执行');
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'CRON_SECRET is not configured',
+        },
+        { status: 503 }
+      );
+    }
+    console.warn('[cron] 未配置 CRON_SECRET，仅非生产环境允许匿名触发');
+  } else {
     const authHeader = request.headers.get('authorization') || '';
     const bearerToken = authHeader.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length).trim()

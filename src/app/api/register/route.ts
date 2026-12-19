@@ -3,8 +3,14 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit';
+import { validateNewPassword, validateUsername } from '@/lib/validation';
 
 export const runtime = 'edge';
+
+// 注册限流：同一来源每小时最多 5 次
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX_ATTEMPTS = 5;
 
 // 读取存储类型环境变量，默认 localstorage
 const STORAGE_TYPE =
@@ -76,11 +82,28 @@ export async function POST(req: NextRequest) {
 
     const { username, password } = await req.json();
 
-    if (!username || typeof username !== 'string') {
-      return NextResponse.json({ error: '用户名不能为空' }, { status: 400 });
+    const usernameError = validateUsername(username);
+    if (usernameError) {
+      return NextResponse.json({ error: usernameError }, { status: 400 });
     }
-    if (!password || typeof password !== 'string') {
-      return NextResponse.json({ error: '密码不能为空' }, { status: 400 });
+    const passwordError = validateNewPassword(password);
+    if (passwordError) {
+      return NextResponse.json({ error: passwordError }, { status: 400 });
+    }
+
+    const rateLimit = consumeRateLimit(
+      `register:${getClientIp(req.headers)}`,
+      REGISTER_MAX_ATTEMPTS,
+      REGISTER_WINDOW_MS
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: '注册过于频繁，请稍后再试' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(rateLimit.retryAfter) },
+        }
+      );
     }
 
     // 检查是否和管理员重复

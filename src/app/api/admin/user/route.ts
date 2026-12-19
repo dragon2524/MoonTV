@@ -6,6 +6,7 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { getStorage } from '@/lib/db';
 import { IStorage } from '@/lib/types';
+import { validateNewPassword, validateUsername } from '@/lib/validation';
 
 export const runtime = 'edge';
 
@@ -119,11 +120,19 @@ export async function POST(request: NextRequest) {
           if (targetEntry) {
             return NextResponse.json({ error: '用户已存在' }, { status: 400 });
           }
+          const usernameError = validateUsername(targetUsername);
+          if (usernameError) {
+            return NextResponse.json({ error: usernameError }, { status: 400 });
+          }
           if (!targetPassword) {
             return NextResponse.json(
               { error: '缺少目标用户密码' },
               { status: 400 }
             );
+          }
+          const passwordError = validateNewPassword(targetPassword);
+          if (passwordError) {
+            return NextResponse.json({ error: passwordError }, { status: 400 });
           }
           if (!storage || typeof storage.registerUser !== 'function') {
             return NextResponse.json(
@@ -233,6 +242,13 @@ export async function POST(request: NextRequest) {
           }
           if (!targetPassword) {
             return NextResponse.json({ error: '缺少新密码' }, { status: 400 });
+          }
+          const newPasswordError = validateNewPassword(targetPassword);
+          if (newPasswordError) {
+            return NextResponse.json(
+              { error: newPasswordError },
+              { status: 400 }
+            );
           }
 
           // 权限检查：不允许修改站长密码
