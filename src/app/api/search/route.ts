@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { getCacheTime, getConfig } from '@/lib/config';
-import { searchFromApi } from '@/lib/downstream';
+import { searchAllSites } from '@/lib/downstream';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'edge';
@@ -26,11 +26,15 @@ export async function GET(request: Request) {
 
   const config = await getConfig();
   const apiSites = config.SourceConfig.filter((site) => !site.disabled);
-  const searchPromises = apiSites.map((site) => searchFromApi(site, query));
+  const maxSearchPages = config.SiteConfig.SearchDownstreamMaxPage;
 
   try {
-    const results = await Promise.all(searchPromises);
-    let flattenedResults = results.flat();
+    // 并发池 + 进程内短缓存，避免一次性扇出全部源与重复搜索
+    let flattenedResults = await searchAllSites(
+      apiSites,
+      query,
+      maxSearchPages
+    );
     if (!config.SiteConfig.DisableYellowFilter) {
       flattenedResults = flattenedResults.filter((result) => {
         const typeName = result.type_name || '';

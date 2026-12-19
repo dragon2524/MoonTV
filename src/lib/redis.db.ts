@@ -3,6 +3,7 @@
 import { createClient, RedisClientType } from 'redis';
 
 import { AdminConfig } from './admin.types';
+import { hashPassword, verifyPassword } from './password';
 import { Favorite, IStorage, PlayRecord, SkipConfig } from './types';
 
 // 搜索历史最大条数
@@ -70,6 +71,20 @@ export class RedisStorage implements IStorage {
     this.client = getRedisClient();
   }
 
+  // 用 SCAN 游标遍历替代 KEYS，避免大 key 空间下阻塞 Redis 主线程
+  private async scanKeys(pattern: string): Promise<string[]> {
+    return withRetry(async () => {
+      const keys: string[] = [];
+      for await (const key of this.client.scanIterator({
+        MATCH: pattern,
+        COUNT: 200,
+      })) {
+        keys.push(ensureString(key));
+      }
+      return keys;
+    });
+  }
+
   // ---------- 播放记录 ----------
   private prKey(user: string, key: string) {
     return `u:${user}:pr:${key}`; // u:username:pr:source+id
@@ -99,7 +114,7 @@ export class RedisStorage implements IStorage {
     userName: string
   ): Promise<Record<string, PlayRecord>> {
     const pattern = `u:${userName}:pr:*`;
-    const keys: string[] = await withRetry(() => this.client.keys(pattern));
+    const keys: string[] = await this.scanKeys(pattern);
     if (keys.length === 0) return {};
     const values = await withRetry(() => this.client.mGet(keys));
     const result: Record<string, PlayRecord> = {};
@@ -117,6 +132,13 @@ export class RedisStorage implements IStorage {
 
   async deletePlayRecord(userName: string, key: string): Promise<void> {
     await withRetry(() => this.client.del(this.prKey(userName, key)));
+  }
+
+  // 清空全部播放记录：SCAN 出 key 后一次 DEL，避免逐条往返
+  async deleteAllPlayRecords(userName: string): Promise<void> {
+    const keys = await this.scanKeys(`u:${userName}:pr:*`);
+    if (keys.length === 0) return;
+    await withRetry(() => this.client.del(keys));
   }
 
   // ---------- 收藏 ----------
@@ -143,7 +165,7 @@ export class RedisStorage implements IStorage {
 
   async getAllFavorites(userName: string): Promise<Record<string, Favorite>> {
     const pattern = `u:${userName}:fav:*`;
-    const keys: string[] = await withRetry(() => this.client.keys(pattern));
+    const keys: string[] = await this.scanKeys(pattern);
     if (keys.length === 0) return {};
     const values = await withRetry(() => this.client.mGet(keys));
     const result: Record<string, Favorite> = {};
@@ -162,14 +184,21 @@ export class RedisStorage implements IStorage {
     await withRetry(() => this.client.del(this.favKey(userName, key)));
   }
 
+  // 清空全部收藏：SCAN 出 key 后一次 DEL，避免逐条往返
+  async deleteAllFavorites(userName: string): Promise<void> {
+    const keys = await this.scanKeys(`u:${userName}:fav:*`);
+    if (keys.length === 0) return;
+    await withRetry(() => this.client.del(keys));
+  }
+
   // ---------- 用户注册 / 登录 ----------
   private userPwdKey(user: string) {
     return `u:${user}:pwd`;
   }
 
   async registerUser(userName: string, password: string): Promise<void> {
-    // 简单存储明文密码，生产环境应加密
-    await withRetry(() => this.client.set(this.userPwdKey(userName), password));
+    const hashed = await hashPassword(password);
+    await withRetry(() => this.client.set(this.userPwdKey(userName), hashed));
   }
 
   async verifyUser(userName: string, password: string): Promise<boolean> {
@@ -177,8 +206,22 @@ export class RedisStorage implements IStorage {
       this.client.get(this.userPwdKey(userName))
     );
     if (stored === null) return false;
-    // 确保比较时都是字符串类型
-    return ensureString(stored) === password;
+    const { valid, needsUpgrade } = await verifyPassword(
+      password,
+      ensureString(stored)
+    );
+    if (valid && needsUpgrade) {
+      // 旧数据为明文，校验成功后升级为哈希
+      try {
+        const hashed = await hashPassword(password);
+        await withRetry(() =>
+          this.client.set(this.userPwdKey(userName), hashed)
+        );
+      } catch (err) {
+        console.error('升级密码哈希失败:', err);
+      }
+    }
+    return valid;
   }
 
   // 检查用户是否存在
@@ -192,10 +235,8 @@ export class RedisStorage implements IStorage {
 
   // 修改用户密码
   async changePassword(userName: string, newPassword: string): Promise<void> {
-    // 简单存储明文密码，生产环境应加密
-    await withRetry(() =>
-      this.client.set(this.userPwdKey(userName), newPassword)
-    );
+    const hashed = await hashPassword(newPassword);
+    await withRetry(() => this.client.set(this.userPwdKey(userName), hashed));
   }
 
   // 删除用户及其所有数据
@@ -208,27 +249,21 @@ export class RedisStorage implements IStorage {
 
     // 删除播放记录
     const playRecordPattern = `u:${userName}:pr:*`;
-    const playRecordKeys = await withRetry(() =>
-      this.client.keys(playRecordPattern)
-    );
+    const playRecordKeys = await this.scanKeys(playRecordPattern);
     if (playRecordKeys.length > 0) {
       await withRetry(() => this.client.del(playRecordKeys));
     }
 
     // 删除收藏夹
     const favoritePattern = `u:${userName}:fav:*`;
-    const favoriteKeys = await withRetry(() =>
-      this.client.keys(favoritePattern)
-    );
+    const favoriteKeys = await this.scanKeys(favoritePattern);
     if (favoriteKeys.length > 0) {
       await withRetry(() => this.client.del(favoriteKeys));
     }
 
     // 删除跳过片头片尾配置
     const skipConfigPattern = `u:${userName}:skip:*`;
-    const skipConfigKeys = await withRetry(() =>
-      this.client.keys(skipConfigPattern)
-    );
+    const skipConfigKeys = await this.scanKeys(skipConfigPattern);
     if (skipConfigKeys.length > 0) {
       await withRetry(() => this.client.del(skipConfigKeys));
     }
@@ -268,7 +303,7 @@ export class RedisStorage implements IStorage {
 
   // ---------- 获取全部用户 ----------
   async getAllUsers(): Promise<string[]> {
-    const keys = await withRetry(() => this.client.keys('u:*:pwd'));
+    const keys = await this.scanKeys('u:*:pwd');
     return keys
       .map((k) => {
         const match = k.match(/^u:(.+?):pwd$/);
@@ -337,7 +372,7 @@ export class RedisStorage implements IStorage {
     userName: string
   ): Promise<{ [key: string]: SkipConfig }> {
     const pattern = `u:${userName}:skip:*`;
-    const keys = await withRetry(() => this.client.keys(pattern));
+    const keys = await this.scanKeys(pattern);
 
     if (keys.length === 0) {
       return {};

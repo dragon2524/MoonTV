@@ -42,7 +42,11 @@ export async function GET(request: Request) {
       );
     }
 
-    const results = await searchFromApi(targetSite, query);
+    const results = await searchFromApi(
+      targetSite,
+      query,
+      config.SiteConfig.SearchDownstreamMaxPage
+    );
     let result = results.filter((r) => r.title === query);
     if (!config.SiteConfig.DisableYellowFilter) {
       result = result.filter((result) => {

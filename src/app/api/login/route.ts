@@ -1,10 +1,21 @@
 /* eslint-disable no-console,@typescript-eslint/no-explicit-any */
 import { NextRequest, NextResponse } from 'next/server';
 
+import { generateLocalAuthToken, hmacSha256Hex } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit';
+import {
+  constantTimeEqual,
+  USERNAME_MAX_LENGTH,
+  validatePasswordInput,
+} from '@/lib/validation';
 
 export const runtime = 'edge';
+
+// 登录限流：同一来源 5 分钟内最多 10 次尝试，抬高撞库成本
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
 
 // 读取存储类型环境变量，默认 localstorage
 const STORAGE_TYPE =
@@ -15,52 +26,24 @@ const STORAGE_TYPE =
     | 'upstash'
     | undefined) || 'localstorage';
 
-// 生成签名
-async function generateSignature(
-  data: string,
-  secret: string
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(secret);
-  const messageData = encoder.encode(data);
-
-  // 导入密钥
-  const key = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
+function tooManyRequests(retryAfter: number) {
+  return NextResponse.json(
+    { error: '尝试过于频繁，请稍后再试' },
+    { status: 429, headers: { 'Retry-After': String(retryAfter) } }
   );
-
-  // 生成签名
-  const signature = await crypto.subtle.sign('HMAC', key, messageData);
-
-  // 转换为十六进制字符串
-  return Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 // 生成认证Cookie（带签名）
 async function generateAuthCookie(
   username?: string,
-  password?: string,
-  role?: 'owner' | 'admin' | 'user',
-  includePassword = false
+  role?: 'owner' | 'admin' | 'user'
 ): Promise<string> {
   const authData: any = { role: role || 'user' };
-
-  // 只在需要时包含 password
-  if (includePassword && password) {
-    authData.password = password;
-  }
 
   if (username && process.env.PASSWORD) {
     authData.username = username;
     // 使用密码作为密钥对用户名进行签名
-    const signature = await generateSignature(username, process.env.PASSWORD);
-    authData.signature = signature;
+    authData.signature = await hmacSha256Hex(username, process.env.PASSWORD);
     authData.timestamp = Date.now(); // 添加时间戳防重放攻击
   }
 
@@ -90,11 +73,23 @@ export async function POST(req: NextRequest) {
       }
 
       const { password } = await req.json();
-      if (typeof password !== 'string') {
-        return NextResponse.json({ error: '密码不能为空' }, { status: 400 });
+
+      const passwordError = validatePasswordInput(password);
+      if (passwordError) {
+        return NextResponse.json({ error: passwordError }, { status: 400 });
       }
 
-      if (password !== envPassword) {
+      const rateLimit = consumeRateLimit(
+        `login:${getClientIp(req.headers)}`,
+        LOGIN_MAX_ATTEMPTS,
+        LOGIN_WINDOW_MS
+      );
+      if (!rateLimit.allowed) {
+        return tooManyRequests(rateLimit.retryAfter);
+      }
+
+      // 定长比较，避免通过响应时间推测口令
+      if (!constantTimeEqual(password, envPassword)) {
         return NextResponse.json(
           { ok: false, error: '密码错误' },
           { status: 401 }
@@ -102,13 +97,13 @@ export async function POST(req: NextRequest) {
       }
 
       // 验证成功，设置认证cookie
+      // localstorage 模式只保存不可逆令牌，不再把明文口令写进 cookie
       const response = NextResponse.json({ ok: true });
-      const cookieValue = await generateAuthCookie(
-        undefined,
-        password,
-        'user',
-        true
-      ); // localstorage 模式包含 password
+      const timestamp = Date.now();
+      const token = await generateLocalAuthToken(timestamp, envPassword);
+      const cookieValue = encodeURIComponent(
+        JSON.stringify({ role: 'user', token, timestamp })
+      );
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期
 
@@ -116,7 +111,7 @@ export async function POST(req: NextRequest) {
         path: '/',
         expires,
         sameSite: 'lax', // 改为 lax 以支持 PWA
-        httpOnly: false, // PWA 需要客户端可访问
+        httpOnly: true, // 令牌仅服务端可见，避免被脚本窃取
         secure: false, // 根据协议自动设置
       });
 
@@ -129,23 +124,32 @@ export async function POST(req: NextRequest) {
     if (!username || typeof username !== 'string') {
       return NextResponse.json({ error: '用户名不能为空' }, { status: 400 });
     }
-    if (!password || typeof password !== 'string') {
-      return NextResponse.json({ error: '密码不能为空' }, { status: 400 });
+    if (username.length > USERNAME_MAX_LENGTH) {
+      return NextResponse.json({ error: '用户名或密码错误' }, { status: 401 });
+    }
+    const passwordError = validatePasswordInput(password);
+    if (passwordError) {
+      return NextResponse.json({ error: passwordError }, { status: 400 });
+    }
+
+    // 限流维度带上用户名，避免同一出口 IP 下误伤其他用户
+    const rateLimit = consumeRateLimit(
+      `login:${getClientIp(req.headers)}:${username}`,
+      LOGIN_MAX_ATTEMPTS,
+      LOGIN_WINDOW_MS
+    );
+    if (!rateLimit.allowed) {
+      return tooManyRequests(rateLimit.retryAfter);
     }
 
     // 可能是站长，直接读环境变量
     if (
       username === process.env.USERNAME &&
-      password === process.env.PASSWORD
+      constantTimeEqual(password, process.env.PASSWORD || '')
     ) {
       // 验证成功，设置认证cookie
       const response = NextResponse.json({ ok: true });
-      const cookieValue = await generateAuthCookie(
-        username,
-        password,
-        'owner',
-        false
-      ); // 数据库模式不包含 password
+      const cookieValue = await generateAuthCookie(username, 'owner'); // 数据库模式不包含 password
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期
 
@@ -182,9 +186,7 @@ export async function POST(req: NextRequest) {
       const response = NextResponse.json({ ok: true });
       const cookieValue = await generateAuthCookie(
         username,
-        password,
-        user?.role || 'user',
-        false
+        user?.role || 'user'
       ); // 数据库模式不包含 password
       const expires = new Date();
       expires.setDate(expires.getDate() + 7); // 7天过期

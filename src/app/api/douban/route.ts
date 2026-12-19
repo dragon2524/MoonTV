@@ -31,16 +31,15 @@ async function fetchDoubanData(url: string): Promise<DoubanApiResponse> {
   try {
     // 尝试直接访问豆瓣API
     const response = await fetch(url, fetchOptions);
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       throw new Error(`HTTP error! Status: ${response.status}`);
     }
 
+    // 超时需覆盖响应体读取
     return await response.json();
-  } catch (error) {
+  } finally {
     clearTimeout(timeoutId);
-    throw error;
   }
 }
 
@@ -145,13 +144,11 @@ function handleTop250(pageStart: number) {
 
   return fetch(target, fetchOptions)
     .then(async (fetchResponse) => {
-      clearTimeout(timeoutId);
-
       if (!fetchResponse.ok) {
         throw new Error(`HTTP error! Status: ${fetchResponse.status}`);
       }
 
-      // 获取 HTML 内容
+      // 获取 HTML 内容（超时需覆盖响应体读取）
       const html = await fetchResponse.text();
 
       // 通过正则同时捕获影片 id、标题、封面以及评分
@@ -194,7 +191,6 @@ function handleTop250(pageStart: number) {
       });
     })
     .catch((error) => {
-      clearTimeout(timeoutId);
       return NextResponse.json(
         {
           error: '获取豆瓣 Top250 数据失败',
@@ -202,5 +198,8 @@ function handleTop250(pageStart: number) {
         },
         { status: 500 }
       );
+    })
+    .finally(() => {
+      clearTimeout(timeoutId);
     });
 }
